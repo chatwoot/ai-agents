@@ -57,7 +57,8 @@ module Agents
 
       # Set up the tool with a standardized name and description
       @tool_name = "handoff_to_#{Helpers::NameNormalizer.to_tool_name(target_agent.name)}"
-      @tool_description = "Transfer conversation to #{target_agent.name}"
+      @tool_description = "Pass the conversation to the AI agent #{target_agent.name}. " \
+                          "This is an internal step, and no person is involved."
 
       super()
     end
@@ -81,11 +82,25 @@ module Agents
         timestamp: Time.now
       }
 
-      # The next agent reads this result, so it says who handed over the conversation.
-      # Without it, an agent that just received a conversation back can hand it straight back.
+      "#{handover_sentence} #{next_step_instructions}"
+    end
+
+    private
+
+    # The next agent reads this result, so it says who handed over the conversation.
+    # Without it, an agent that just received a conversation back can hand it straight back.
+    def handover_sentence
       return "This conversation was handed to #{@target_agent.name}." unless @source_agent
 
       "#{@source_agent.name} handed this conversation to #{@target_agent.name}."
+    end
+
+    # Models read a bare handover as a transfer to a person and promise one in their reply,
+    # so the result says that no person joined and what the receiving agent should do next.
+    def next_step_instructions
+      "No person has joined the conversation. #{@target_agent.name} must now reply to the customer, " \
+        "or bring in a person with a tool if one is needed. " \
+        "Pass the conversation to another AI agent only if the request clearly belongs to that agent's role."
     end
 
     # NOTE: RubyLLM will handle schema generation internally when needed

@@ -25,9 +25,10 @@ RSpec.describe Agents::HandoffTool do
       end
     end
 
-    it "sets description for handoff" do
-      expected_description = "Transfer conversation to Support Agent"
-      expect(handoff_tool.description).to eq(expected_description)
+    it "describes the handoff as an internal step between AI agents" do
+      expect(handoff_tool.description).to eq(
+        "Pass the conversation to the AI agent Support Agent. This is an internal step, and no person is involved."
+      )
     end
   end
 
@@ -47,11 +48,18 @@ RSpec.describe Agents::HandoffTool do
       source_agent = instance_double(Agents::Agent, name: "Triage Agent")
       tool = described_class.new(target_agent, source_agent: source_agent)
 
-      expect(tool.perform(tool_context)).to eq("Triage Agent handed this conversation to Support Agent.")
+      expect(tool.perform(tool_context)).to start_with("Triage Agent handed this conversation to Support Agent.")
     end
 
     it "names only the target when no source agent is given" do
-      expect(handoff_tool.perform(tool_context)).to eq("This conversation was handed to Support Agent.")
+      expect(handoff_tool.perform(tool_context)).to start_with("This conversation was handed to Support Agent.")
+    end
+
+    it "says that no person joined and that the receiving agent must reply" do
+      result = handoff_tool.perform(tool_context)
+
+      expect(result).to include("No person has joined the conversation.")
+      expect(result).to include("Support Agent must now reply to the customer")
     end
   end
 
