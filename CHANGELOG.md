@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-06
+
 ### Changed
 - The handoff tool result now names the agent that handed over the conversation, for example "Triage handed this conversation to Billing." It used to read "I'll transfer you to Billing who can better assist you with this." The old text did not say who handed over, so an agent that had just received a conversation back could hand it straight back. `HandoffTool.new` takes an optional `source_agent:`. Without one, the result starts "This conversation was handed to Billing."
 - The handoff tool result also says that no person has joined, and that the receiving agent must reply or bring in a person with a tool, and pass the conversation on again only when the request clearly belongs to another agent. Models read the old result as a transfer to a person and told users that a person was joining, without calling the tool that brings one in.
