@@ -139,7 +139,8 @@ RSpec.describe Agents::AgentRunner do
             agent_thinking: [],
             agent_handoff: [],
             chat_created: []
-          )
+          ),
+          handoff_config: {}
         )
       end
 
@@ -163,7 +164,8 @@ RSpec.describe Agents::AgentRunner do
             agent_thinking: [],
             agent_handoff: [],
             chat_created: []
-          )
+          ),
+          handoff_config: {}
         )
       end
 
@@ -189,7 +191,8 @@ RSpec.describe Agents::AgentRunner do
             agent_thinking: [],
             agent_handoff: [],
             chat_created: []
-          )
+          ),
+          handoff_config: {}
         )
       end
     end
@@ -225,7 +228,8 @@ RSpec.describe Agents::AgentRunner do
             agent_thinking: [],
             agent_handoff: [],
             chat_created: []
-          )
+          ),
+          handoff_config: {}
         )
       end
     end
@@ -260,7 +264,8 @@ RSpec.describe Agents::AgentRunner do
             agent_thinking: [],
             agent_handoff: [],
             chat_created: []
-          )
+          ),
+          handoff_config: {}
         )
       end
     end
@@ -295,7 +300,8 @@ RSpec.describe Agents::AgentRunner do
             agent_thinking: [],
             agent_handoff: [],
             chat_created: []
-          )
+          ),
+          handoff_config: {}
         )
       end
     end
@@ -328,7 +334,8 @@ RSpec.describe Agents::AgentRunner do
             agent_thinking: [],
             agent_handoff: [],
             chat_created: []
-          )
+          ),
+          handoff_config: {}
         )
       end
     end
@@ -676,6 +683,46 @@ RSpec.describe Agents::AgentRunner do
         expect(final_callbacks.length).to eq(10)
         expect(registered_callbacks.length).to eq(10)
       end
+    end
+  end
+
+  describe "#configure_handoffs" do
+    let(:runner) { described_class.new([triage_agent, billing_agent]) }
+    let(:mock_runner_instance) { instance_double(Agents::Runner) }
+
+    before do
+      allow(Agents::Runner).to receive(:new).and_return(mock_runner_instance)
+      allow(mock_runner_instance).to receive(:run).and_return(mock_result)
+    end
+
+    it "returns self for chaining and passes handoff_config to Runner#run" do
+      config = {
+        description: ->(target) { "Pass to #{target.name}" },
+        result_message: ->(source, target) { "#{source.name} -> #{target.name}" },
+        enabled: ->(_source, _target, _ctx) { true }
+      }
+
+      expect(runner.configure_handoffs(**config)).to eq(runner)
+
+      runner.run("Test")
+      expect(mock_runner_instance).to have_received(:run).with(anything, anything, hash_including(handoff_config: config))
+    end
+
+    it "preserves explicit false for enabled and merges incremental calls" do
+      runner.configure_handoffs(description: "Custom description")
+      runner.configure_handoffs(enabled: false)
+      runner.run("Test")
+
+      expect(mock_runner_instance).to have_received(:run).with(
+        anything,
+        anything,
+        hash_including(
+          handoff_config: {
+            description: "Custom description",
+            enabled: false
+          }
+        )
+      )
     end
   end
 end

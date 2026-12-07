@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-07
+
+### Added
+- `AgentRunner#configure_handoffs(description:, result_message:, enabled:)` so callers can customize handoff tool descriptions, tool result messages, and dynamic per-step enablement (boolean or callable receiving `(source_agent, target_agent, context_wrapper)`).
+- Optional `description:` and `result_message:` overrides on `HandoffTool.new` (accepting a `String` or callable).
+
+### Changed
+- The default handoff tool result now names the agent that handed over the conversation, for example `"Triage handed this conversation to Billing."` (or `"This conversation was handed to Billing."` when no `source_agent:` is provided), instead of `"I'll transfer you to Billing who can better assist you with this."`.
+
 ## [0.14.0] - 2026-11-04
 
 ### Added

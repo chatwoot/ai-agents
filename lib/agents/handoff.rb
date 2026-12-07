@@ -47,14 +47,20 @@ module Agents
   #   # Call 2: handoff_to_billing() -> Ignored (only first handoff processed)
   #   # Result: Only transfers to Support Agent
   class HandoffTool < Tool
-    attr_reader :target_agent
+    attr_reader :target_agent, :source_agent
 
-    def initialize(target_agent)
+    # @param target_agent [Agents::Agent] The agent that takes over the conversation
+    # @param source_agent [Agents::Agent, nil] The agent handing the conversation over
+    # @param description [String, Proc, nil] Custom description (String or callable taking target, source)
+    # @param result_message [String, Proc, nil] Custom result (String or callable taking source, target, tool_context)
+    def initialize(target_agent, source_agent: nil, description: nil, result_message: nil)
       @target_agent = target_agent
+      @source_agent = source_agent
+      @result_message = result_message
 
       # Set up the tool with a standardized name and description
       @tool_name = "handoff_to_#{Helpers::NameNormalizer.to_tool_name(target_agent.name)}"
-      @tool_description = "Transfer conversation to #{target_agent.name}"
+      @tool_description = resolve_description(description)
 
       super()
     end
@@ -78,7 +84,34 @@ module Agents
         timestamp: Time.now
       }
 
-      "I'll transfer you to #{@target_agent.name} who can better assist you with this."
+      build_result_message(tool_context)
+    end
+
+    private
+
+    def resolve_description(custom_description)
+      return "Transfer conversation to #{@target_agent.name}" if custom_description.nil?
+      return call_with_arity(custom_description, @target_agent, @source_agent) if custom_description.respond_to?(:call)
+
+      custom_description
+    end
+
+    def build_result_message(tool_context)
+      if @result_message.respond_to?(:call)
+        return call_with_arity(@result_message, @source_agent, @target_agent, tool_context)
+      end
+      return @result_message if @result_message
+      return "This conversation was handed to #{@target_agent.name}." unless @source_agent
+
+      "#{@source_agent.name} handed this conversation to #{@target_agent.name}."
+    end
+
+    def call_with_arity(callable, *args)
+      if callable.lambda? && callable.parameters.none? { |type, _| type == :rest }
+        max = callable.parameters.count { |type, _| %i[req opt].include?(type) }
+        args = args.first(max)
+      end
+      callable.call(*args)
     end
 
     # NOTE: RubyLLM will handle schema generation internally when needed
