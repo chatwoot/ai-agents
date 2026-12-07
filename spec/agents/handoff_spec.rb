@@ -25,10 +25,31 @@ RSpec.describe Agents::HandoffTool do
       end
     end
 
-    it "describes the handoff as an internal step between AI agents" do
-      expect(handoff_tool.description).to eq(
-        "Pass the conversation to the AI agent Support Agent. This is an internal step, and no person is involved."
+    it "uses the default transfer description" do
+      expect(handoff_tool.description).to eq("Transfer conversation to Support Agent")
+    end
+
+    it "supports a custom string description" do
+      tool = described_class.new(target_agent, description: "Route to Support")
+
+      expect(tool.description).to eq("Route to Support")
+    end
+
+    it "supports a callable description receiving target and optional source agent" do
+      source_agent = instance_double(Agents::Agent, name: "Triage Agent")
+      one_arg = described_class.new(
+        target_agent,
+        source_agent: source_agent,
+        description: ->(target) { "Pass to #{target.name}" }
       )
+      two_arg = described_class.new(
+        target_agent,
+        source_agent: source_agent,
+        description: ->(target, source) { "#{source.name} -> #{target.name}" }
+      )
+
+      expect(one_arg.description).to eq("Pass to Support Agent")
+      expect(two_arg.description).to eq("Triage Agent -> Support Agent")
     end
   end
 
@@ -48,18 +69,37 @@ RSpec.describe Agents::HandoffTool do
       source_agent = instance_double(Agents::Agent, name: "Triage Agent")
       tool = described_class.new(target_agent, source_agent: source_agent)
 
-      expect(tool.perform(tool_context)).to start_with("Triage Agent handed this conversation to Support Agent.")
+      expect(tool.perform(tool_context)).to eq("Triage Agent handed this conversation to Support Agent.")
     end
 
     it "names only the target when no source agent is given" do
-      expect(handoff_tool.perform(tool_context)).to start_with("This conversation was handed to Support Agent.")
+      expect(handoff_tool.perform(tool_context)).to eq("This conversation was handed to Support Agent.")
     end
 
-    it "says that no person joined and that the receiving agent must reply" do
-      result = handoff_tool.perform(tool_context)
+    it "supports a custom string result message" do
+      tool = described_class.new(target_agent, result_message: "Custom handoff result")
 
-      expect(result).to include("No person has joined the conversation.")
-      expect(result).to include("Support Agent must now reply to the customer")
+      expect(tool.perform(tool_context)).to eq("Custom handoff result")
+    end
+
+    it "supports a callable result message receiving source, target, and optional tool context" do
+      source_agent = instance_double(Agents::Agent, name: "Triage Agent")
+      two_arg = described_class.new(
+        target_agent,
+        source_agent: source_agent,
+        result_message: ->(source, target) { "#{source.name} -> #{target.name}" }
+      )
+      three_arg = described_class.new(
+        target_agent,
+        source_agent: source_agent,
+        result_message: lambda { |source, target, ctx|
+          pending = ctx.run_context.context[:pending_handoff][:target_agent].name
+          "#{source.name} -> #{target.name} (#{pending})"
+        }
+      )
+
+      expect(two_arg.perform(tool_context)).to eq("Triage Agent -> Support Agent")
+      expect(three_arg.perform(tool_context)).to eq("Triage Agent -> Support Agent (Support Agent)")
     end
   end
 

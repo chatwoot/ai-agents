@@ -56,6 +56,7 @@ module Agents
         llm_call_complete: [],
         chat_created: []
       }
+      @handoff_config = {}
     end
 
     # Execute a conversation turn with automatic agent selection.
@@ -72,6 +73,7 @@ module Agents
       # Determine which agent should handle this conversation
       # Uses conversation history to maintain continuity across handoffs
       current_agent = determine_conversation_agent(context)
+      handoff_config = @callbacks_mutex.synchronize { @handoff_config.dup }
       # Execute using stateless Runner - each execution is independent and thread-safe
       # Pass callbacks to enable real-time event notifications
       Runner.new.run(
@@ -82,8 +84,21 @@ module Agents
         max_turns: max_turns,
         headers: headers,
         params: params,
-        callbacks: @callbacks
+        callbacks: @callbacks,
+        handoff_config: handoff_config
       )
+    end
+
+    # Configure handoff tool description, result message, and dynamic enablement.
+    #
+    # @param description [String, Proc, nil] Custom description (String or callable taking target, source)
+    # @param result_message [String, Proc, nil] Custom result (String or callable taking source, target, tool_context)
+    # @param enabled [Boolean, Proc, nil] Whether a handoff is offered (Boolean or callable taking source, target, ctx)
+    # @return [self] For method chaining
+    def configure_handoffs(description: nil, result_message: nil, enabled: nil)
+      updates = { description: description, result_message: result_message, enabled: enabled }.compact
+      @callbacks_mutex.synchronize { @handoff_config = @handoff_config.merge(updates) }
+      self
     end
 
     # Register a callback for tool start events.

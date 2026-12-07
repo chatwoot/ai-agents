@@ -51,14 +51,16 @@ module Agents
 
     # @param target_agent [Agents::Agent] The agent that takes over the conversation
     # @param source_agent [Agents::Agent, nil] The agent handing the conversation over
-    def initialize(target_agent, source_agent: nil)
+    # @param description [String, Proc, nil] Custom description (String or callable taking target, source)
+    # @param result_message [String, Proc, nil] Custom result (String or callable taking source, target, tool_context)
+    def initialize(target_agent, source_agent: nil, description: nil, result_message: nil)
       @target_agent = target_agent
       @source_agent = source_agent
+      @result_message = result_message
 
       # Set up the tool with a standardized name and description
       @tool_name = "handoff_to_#{Helpers::NameNormalizer.to_tool_name(target_agent.name)}"
-      @tool_description = "Pass the conversation to the AI agent #{target_agent.name}. " \
-                          "This is an internal step, and no person is involved."
+      @tool_description = resolve_description(description)
 
       super()
     end
@@ -82,25 +84,34 @@ module Agents
         timestamp: Time.now
       }
 
-      "#{handover_sentence} #{next_step_instructions}"
+      build_result_message(tool_context)
     end
 
     private
 
-    # The next agent reads this result, so it says who handed over the conversation.
-    # Without it, an agent that just received a conversation back can hand it straight back.
-    def handover_sentence
+    def resolve_description(custom_description)
+      return "Transfer conversation to #{@target_agent.name}" if custom_description.nil?
+      return call_with_arity(custom_description, @target_agent, @source_agent) if custom_description.respond_to?(:call)
+
+      custom_description
+    end
+
+    def build_result_message(tool_context)
+      if @result_message.respond_to?(:call)
+        return call_with_arity(@result_message, @source_agent, @target_agent, tool_context)
+      end
+      return @result_message if @result_message
       return "This conversation was handed to #{@target_agent.name}." unless @source_agent
 
       "#{@source_agent.name} handed this conversation to #{@target_agent.name}."
     end
 
-    # Models read a bare handover as a transfer to a person and promise one in their reply,
-    # so the result says that no person joined and what the receiving agent should do next.
-    def next_step_instructions
-      "No person has joined the conversation. #{@target_agent.name} must now reply to the customer, " \
-        "or bring in a person with a tool if one is needed. " \
-        "Pass the conversation to another AI agent only if the request clearly belongs to that agent's role."
+    def call_with_arity(callable, *args)
+      if callable.lambda? && callable.parameters.none? { |type, _| type == :rest }
+        max = callable.parameters.count { |type, _| %i[req opt].include?(type) }
+        args = args.first(max)
+      end
+      callable.call(*args)
     end
 
     # NOTE: RubyLLM will handle schema generation internally when needed

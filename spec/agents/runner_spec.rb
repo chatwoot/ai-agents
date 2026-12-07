@@ -1080,7 +1080,9 @@ RSpec.describe Agents::Runner do
         allow(mock_chat).to receive_messages(with_instructions: mock_chat, with_temperature: mock_chat,
                                              with_tools: mock_chat, with_schema: mock_chat)
         allow(mock_chat).to receive(:with_model).and_return(mock_chat)
-        allow(runner).to receive(:build_agent_tools).with(handoff_agent, context_wrapper).and_return([])
+        allow(runner).to receive(:build_agent_tools)
+          .with(handoff_agent, context_wrapper, handoff_config: {})
+          .and_return([])
 
         runner.send(:configure_chat_for_agent, mock_chat, handoff_agent, context_wrapper, replace: true)
 
@@ -1517,6 +1519,75 @@ RSpec.describe Agents::Runner do
         run_complete_call = callbacks_called.find { |c| c[0] == :run_complete }
         expect(run_complete_call).not_to be_nil
         expect(run_complete_call[1]).to eq("TriageAgent")
+      end
+    end
+
+    describe "handoff_config" do
+      let(:captured_bodies) { [] }
+
+      before do
+        WebMock.after_request { |request_signature, _response| captured_bodies << JSON.parse(request_signature.body) }
+      end
+
+      after do
+        WebMock::CallbackRegistry.reset
+      end
+
+      it "passes custom description and result_message to the LLM and tool result" do
+        triage = Agents::Agent.new(name: "Triage", model: "gpt-4o", instructions: "Route")
+        billing = Agents::Agent.new(name: "Billing", model: "gpt-4o", instructions: "Help with billing")
+        triage.register_handoffs(billing)
+        stub_chat_sequence({ tool_calls: [{ name: "handoff_to_billing", arguments: "{}" }] }, "Billing response")
+
+        handoff_config = {
+          description: ->(target) { "Internal route to #{target.name}" },
+          result_message: ->(source, target) { "#{source.name} routed to #{target.name}. Reply now." }
+        }
+        result = runner.run(triage, "Refund", registry: { "Triage" => triage, "Billing" => billing },
+                                              handoff_config: handoff_config)
+
+        expect(result.output).to eq("Billing response")
+        first_tools = captured_bodies[0]["tools"].map { |t| t["function"] }
+        expect(first_tools).to include(hash_including("name" => "handoff_to_billing",
+                                                      "description" => "Internal route to Billing"))
+        tool_messages = captured_bodies[1]["messages"].select { |m| m["role"] == "tool" }
+        expect(tool_messages.last["content"]).to eq("Triage routed to Billing. Reply now.")
+      end
+
+      it "dynamically disables handoff tools via enabled predicate using run context" do
+        main = Agents::Agent.new(name: "Main", model: "gpt-4o", instructions: "Main")
+        billing = Agents::Agent.new(name: "Billing", model: "gpt-4o", instructions: "Billing")
+        support = Agents::Agent.new(name: "Support", model: "gpt-4o", instructions: "Support")
+        main.register_handoffs(billing, support)
+        billing.register_handoffs(main)
+        stub_chat_sequence(
+          { tool_calls: [{ name: "handoff_to_billing", arguments: "{}" }] },
+          { tool_calls: [{ name: "handoff_to_main", arguments: "{}" }] },
+          "Handled by Main"
+        )
+
+        callbacks = { agent_handoff: [->(from, _to, _reason, ctx) { ctx.context[:last_from] = from }] }
+        handoff_config = { enabled: ->(src, tgt, ctx) { !(src.name == "Main" && ctx.context[:last_from] == tgt.name) } }
+        registry = { "Main" => main, "Billing" => billing, "Support" => support }
+
+        result = runner.run(main, "Help", registry: registry, callbacks: callbacks, handoff_config: handoff_config)
+        tool_names = captured_bodies.map { |b| (b["tools"] || []).map { |t| t.dig("function", "name") } }
+
+        expect(result.output).to eq("Handled by Main")
+        expect(tool_names).to eq([%w[handoff_to_billing handoff_to_support], %w[handoff_to_main], %w[handoff_to_support]])
+      end
+
+      it "omits all handoff tools when enabled is false" do
+        triage = Agents::Agent.new(name: "Triage", model: "gpt-4o", instructions: "Route")
+        billing = Agents::Agent.new(name: "Billing", model: "gpt-4o", instructions: "Billing")
+        triage.register_handoffs(billing)
+        stub_simple_chat("Direct reply")
+
+        registry = { "Triage" => triage, "Billing" => billing }
+        result = runner.run(triage, "Hi", registry: registry, handoff_config: { enabled: false })
+
+        expect(result.output).to eq("Direct reply")
+        expect(captured_bodies[0]["tools"]).to be_nil
       end
     end
   end

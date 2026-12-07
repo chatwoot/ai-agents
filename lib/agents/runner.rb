@@ -83,9 +83,10 @@ module Agents
     # @param headers [Hash, nil] Custom HTTP headers passed to the underlying LLM provider
     # @param params [Hash, nil] Provider-specific parameters passed to the underlying LLM (e.g., service_tier)
     # @param callbacks [Hash] Optional callbacks for real-time event notifications
+    # @param handoff_config [Hash] Optional handoff tool customization (:description, :result_message, :enabled)
     # @return [RunResult] The result containing output, messages, and usage
     def run(starting_agent, input, context: {}, registry: {}, max_turns: DEFAULT_MAX_TURNS, headers: nil, params: nil,
-            callbacks: {})
+            callbacks: {}, handoff_config: {})
       # The starting_agent is already determined by AgentRunner based on conversation history
       current_agent = starting_agent
 
@@ -108,7 +109,7 @@ module Agents
       current_params = Helpers::HashNormalizer.merge(agent_params, runtime_params)
       apply_headers(chat, current_headers)
       apply_params(chat, current_params)
-      configure_chat_for_agent(chat, current_agent, context_wrapper, replace: false)
+      configure_chat_for_agent(chat, current_agent, context_wrapper, replace: false, handoff_config: handoff_config)
       restore_conversation_history(chat, context_wrapper)
       input_already_in_history = last_message_matches?(chat, input)
       unless input_already_in_history
@@ -168,7 +169,7 @@ module Agents
           next_chat = build_chat(current_agent)
           next_chat.messages = chat.messages
           chat = next_chat
-          configure_chat_for_agent(chat, current_agent, context_wrapper, replace: false)
+          configure_chat_for_agent(chat, current_agent, context_wrapper, replace: false, handoff_config: handoff_config)
           agent_headers = Helpers::HashNormalizer.normalize(current_agent.headers, label: "headers")
           current_headers = Helpers::HashNormalizer.merge(agent_headers, runtime_headers)
           chat.with_headers(current_headers)
@@ -444,12 +445,12 @@ module Agents
     # @param context_wrapper [RunContext] Thread-safe context wrapper
     # @param replace [Boolean] Whether to replace existing configuration (true for handoffs, false for initial setup)
     # @return [RubyLLM::Chat] The configured chat instance
-    def configure_chat_for_agent(chat, agent, context_wrapper, replace: false)
+    def configure_chat_for_agent(chat, agent, context_wrapper, replace: false, handoff_config: {})
       # Get system prompt (may be dynamic)
       system_prompt = agent.get_system_prompt(context_wrapper)
 
       # Combine all tools - both handoff and regular tools need wrapping
-      all_tools = build_agent_tools(agent, context_wrapper)
+      all_tools = build_agent_tools(agent, context_wrapper, handoff_config: handoff_config)
 
       # Switch model if different (important for handoffs between agents using different models)
       if replace
@@ -513,12 +514,19 @@ module Agents
     # @param agent [Agents::Agent] The agent whose tools to wrap
     # @param context_wrapper [RunContext] Thread-safe context wrapper for tool execution
     # @return [Array<ToolWrapper>] Array of wrapped tools ready for RubyLLM
-    def build_agent_tools(agent, context_wrapper)
+    def build_agent_tools(agent, context_wrapper, handoff_config: {})
       all_tools = []
 
       # Add handoff tools
       agent.handoff_agents.each do |target_agent|
-        handoff_tool = HandoffTool.new(target_agent, source_agent: agent)
+        next unless handoff_enabled?(handoff_config[:enabled], agent, target_agent, context_wrapper)
+
+        handoff_tool = HandoffTool.new(
+          target_agent,
+          source_agent: agent,
+          description: handoff_config[:description],
+          result_message: handoff_config[:result_message]
+        )
         all_tools << ToolWrapper.new(handoff_tool, context_wrapper)
       end
 
@@ -528,6 +536,18 @@ module Agents
       end
 
       all_tools
+    end
+
+    def handoff_enabled?(enabled, source_agent, target_agent, context_wrapper)
+      return true if enabled.nil?
+      return !!enabled unless enabled.respond_to?(:call)
+
+      args = [source_agent, target_agent, context_wrapper]
+      if enabled.lambda? && enabled.parameters.none? { |type, _| type == :rest }
+        max = enabled.parameters.count { |type, _| %i[req opt].include?(type) }
+        args = args.first(max)
+      end
+      !!enabled.call(*args)
     end
   end
 end
