@@ -71,7 +71,7 @@ module Agents
 
     # The runner switches agents after this tool records the handoff.
     # Store handoff info in context for Runner to detect and process
-    def perform(tool_context)
+    def perform(tool_context, **_params)
       # Store handoff information in context for Runner to detect
       tool_context.run_context.context[:pending_handoff] = {
         target_agent: @target_agent,
