@@ -7,12 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.14.1] - 2026-12-06
+## [0.15.0] - 2026-12-07
+
+### Added
+- `AgentRunner#configure_handoffs(description:, result_message:, enabled:)` so callers can customize handoff tool descriptions, tool result messages, and dynamic per-step enablement (boolean or callable receiving `(source_agent, target_agent, context_wrapper)`).
+- Optional `description:` and `result_message:` overrides on `HandoffTool.new` (accepting a `String` or callable).
 
 ### Changed
-- The handoff tool result now names the agent that handed over the conversation, for example "Triage handed this conversation to Billing." It used to read "I'll transfer you to Billing who can better assist you with this." The old text did not say who handed over, so an agent that had just received a conversation back could hand it straight back. `HandoffTool.new` takes an optional `source_agent:`. Without one, the result starts "This conversation was handed to Billing."
-- The handoff tool result also says that no person has joined, and that the receiving agent must reply or bring in a person with a tool, and pass the conversation on again only when the request clearly belongs to another agent. Models read the old result as a transfer to a person and told users that a person was joining, without calling the tool that brings one in.
-- The handoff tool description now says the handoff is an internal step between AI agents and involves no person. It used to read "Transfer conversation to Billing".
+- The default handoff tool result now names the agent that handed over the conversation, for example `"Triage handed this conversation to Billing."` (or `"This conversation was handed to Billing."` when no `source_agent:` is provided), instead of `"I'll transfer you to Billing who can better assist you with this."`.
 
 ## [0.14.0] - 2026-11-04
 
