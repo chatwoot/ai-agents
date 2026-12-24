@@ -83,6 +83,16 @@ RSpec.describe Agents::Instrumentation do
     expect(result.context[:__otel_trace_id]).to eq(exporter.finished_spans.first.hex_trace_id)
   end
 
+  it "does not expose a trace ID when the sampler drops the run" do
+    provider.sampler = OpenTelemetry::SDK::Trace::Samplers::ALWAYS_OFF
+
+    result = runner.run("Please help")
+
+    expect(result.error).to be_nil
+    expect(exporter.finished_spans).to be_empty
+    expect(result.context).not_to have_key(:__otel_trace_id)
+  end
+
   it "exposes the trace ID on the result of a failed run" do
     stub_request(:post, "https://api.openai.com/v1/chat/completions").to_return(status: 400, body: "{}")
 

@@ -138,7 +138,7 @@ result = runner.run("Hello")
 trace_id = result.context[:__otel_trace_id]
 ```
 
-The key is set in the instrumentation's own `on_run_complete` callback, so `on_run_complete` callbacks registered before `Agents::Instrumentation.install` do not see it. The key is absent when the tracer has no OTel SDK behind it.
+The key is set in the instrumentation's own `on_run_complete` callback, so `on_run_complete` callbacks registered before `Agents::Instrumentation.install` do not see it. The key is absent when no trace is exported, which happens when a sampler drops the run or the tracer has no OTel SDK behind it.
 
 ## Configuration Options
 

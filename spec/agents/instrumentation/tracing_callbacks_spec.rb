@@ -34,8 +34,13 @@ rescue LoadError
 
       # Minimal stub matching the OTel SpanContext interface
       class SpanContext
-        def valid?; end
+        def trace_flags; end
         def hex_trace_id; end
+      end
+
+      # Minimal stub matching the OTel TraceFlags interface
+      class TraceFlags
+        def sampled?; end
       end
 
       # Minimal stub matching the OTel Tracer interface
@@ -80,8 +85,10 @@ RSpec.describe Agents::Instrumentation::TracingCallbacks do
     instance_double(Agents::RunContext, context: context, callback_manager: instance_double(Agents::CallbackManager))
   end
 
-  def build_span_context(valid: true)
-    instance_double(OpenTelemetry::Trace::SpanContext, valid?: valid, hex_trace_id: "0af7651916cd43dd8448eb211c80319c")
+  def build_span_context(sampled: true)
+    instance_double(OpenTelemetry::Trace::SpanContext,
+                    trace_flags: instance_double(OpenTelemetry::Trace::TraceFlags, sampled?: sampled),
+                    hex_trace_id: "0af7651916cd43dd8448eb211c80319c")
   end
 
   def langfuse_metadata_provider
@@ -1130,8 +1137,8 @@ RSpec.describe Agents::Instrumentation::TracingCallbacks do
       expect(context_wrapper.context).to eq(__otel_trace_id: "0af7651916cd43dd8448eb211c80319c")
     end
 
-    it "does not store an invalid trace ID" do
-      allow(root_span).to receive(:context).and_return(build_span_context(valid: false))
+    it "does not store the trace ID of an unsampled run" do
+      allow(root_span).to receive(:context).and_return(build_span_context(sampled: false))
 
       callbacks.on_run_complete("TestAgent", run_result, context_wrapper)
 

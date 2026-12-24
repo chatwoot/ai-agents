@@ -472,10 +472,10 @@ module Agents
       end
 
       # Lets callers find the trace after the run, including failed runs.
-      # A tracer without an SDK returns an invalid, all-zero ID, which is not stored.
+      # Unsampled runs, and tracers without an SDK, export no trace, so their ID is not stored.
       def store_trace_id(context_wrapper, root_span)
         span_context = root_span.context
-        context_wrapper.context[:__otel_trace_id] = span_context.hex_trace_id if span_context.valid?
+        context_wrapper.context[:__otel_trace_id] = span_context.hex_trace_id if span_context.trace_flags.sampled?
       end
 
       def cleanup_tracing_state(context_wrapper)
