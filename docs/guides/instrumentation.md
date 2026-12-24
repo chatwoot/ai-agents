@@ -101,16 +101,44 @@ That's it. Every `runner.run(...)` call now produces OTel spans.
 
 ```
 root (agents.run)
-├── agent.Calculator           # container span per agent (no model attr)
+├── agents.run.agent           # AGENT: container per agent, e.g. Calculator (no model attr)
 │   ├── agents.run.generation  # GENERATION: model, tokens, I/O
 │   ├── agents.run.tool.add    # TOOL: arguments + result
 │   └── agents.run.generation  # second LLM call after tool result
-├── agent.Support              # after handoff
+├── agents.run.agent           # after handoff, e.g. Support
 │   └── agents.run.generation
 └── agents.run.handoff         # point event on root span
 ```
 
 **Only GENERATION spans carry `gen_ai.request.model`**. This prevents Langfuse from double-counting costs when it sums token usage across spans with a model attribute.
+
+Every agent span has the same name, so the number of span names does not grow with the number of agents. To find the spans of one agent, filter on the `agent_name` observation metadata key.
+
+### Tool calls
+
+Generation inputs and outputs record tool calls in the OpenAI message format. Assistant messages have a `tool_calls` array, and tool results have the matching `tool_call_id` and tool `name`:
+
+```json
+[
+  { "role": "assistant", "content": null, "tool_calls": [
+    { "id": "call_1", "type": "function", "function": { "name": "add", "arguments": "{\"a\":2,\"b\":3}" } }
+  ] },
+  { "role": "tool", "content": "5", "tool_call_id": "call_1", "name": "add" }
+]
+```
+
+When a response has only tool calls, the generation output is one assistant message in this format. When a response has text, the output is the text.
+
+### Trace ID
+
+After a run finishes, `result.context[:__otel_trace_id]` has the trace ID as a hex string. Failed runs have it too, so you can save it and open the trace in Langfuse later:
+
+```ruby
+result = runner.run("Hello")
+trace_id = result.context[:__otel_trace_id]
+```
+
+The key is set in the instrumentation's own `on_run_complete` callback, so `on_run_complete` callbacks registered before `Agents::Instrumentation.install` do not see it. The key is absent when no trace is exported, which happens when a sampler drops the run or the tracer has no OTel SDK behind it.
 
 ## Configuration Options
 
@@ -125,7 +153,7 @@ Agents::Instrumentation.install(runner,
 )
 ```
 
-Child spans derive their names: `customer_support.run.generation`, `customer_support.run.tool.add_numbers`, etc.
+Child spans derive their names: `customer_support.run.agent`, `customer_support.run.generation`, `customer_support.run.tool.add_numbers`, etc.
 
 ### `span_attributes`
 
@@ -194,7 +222,8 @@ The instrumentation sets Langfuse-specific attributes that map to the Langfuse U
 | `langfuse.trace.output` | Root span | Legacy trace output for existing evaluators |
 | `langfuse.observation.input` | All spans | Observation input (sidebar click) |
 | `langfuse.observation.output` | All spans | Observation output (sidebar click) |
-| `langfuse.observation.type` | Tool spans | `"tool"` type indicator |
+| `langfuse.observation.type` | Tool and agent spans | `"tool"` or `"agent"` type indicator |
+| `langfuse.observation.metadata.agent_name` | Agent spans | Agent name, usable in filters |
 | `langfuse.user.id` | Root span (via attribute_provider) | User filter/display |
 | `langfuse.session.id` | Root span (via attribute_provider) | Session grouping |
 | `langfuse.trace.tags` | Root span (via span_attributes) | Trace tags |

@@ -29,6 +29,18 @@ rescue LoadError
         def record_exception(_exception); end
         def status=(_status); end
         def finish; end
+        def context; end
+      end
+
+      # Minimal stub matching the OTel SpanContext interface
+      class SpanContext
+        def trace_flags; end
+        def hex_trace_id; end
+      end
+
+      # Minimal stub matching the OTel TraceFlags interface
+      class TraceFlags
+        def sampled?; end
       end
 
       # Minimal stub matching the OTel Tracer interface
@@ -61,7 +73,8 @@ RSpec.describe Agents::Instrumentation::TracingCallbacks do
   let(:callbacks) { described_class.new(tracer: tracer) }
 
   before do
-    allow(root_span).to receive_messages(set_attribute: nil, add_event: nil, record_exception: nil, finish: nil)
+    allow(root_span).to receive_messages(set_attribute: nil, add_event: nil, record_exception: nil, finish: nil,
+                                         context: build_span_context)
     allow(root_span).to receive(:status=)
     allow(llm_span).to receive_messages(set_attribute: nil, finish: nil)
     allow(tool_span).to receive_messages(set_attribute: nil, finish: nil)
@@ -70,6 +83,12 @@ RSpec.describe Agents::Instrumentation::TracingCallbacks do
 
   def build_context(context = {})
     instance_double(Agents::RunContext, context: context, callback_manager: instance_double(Agents::CallbackManager))
+  end
+
+  def build_span_context(sampled: true)
+    instance_double(OpenTelemetry::Trace::SpanContext,
+                    trace_flags: instance_double(OpenTelemetry::Trace::TraceFlags, sampled?: sampled),
+                    hex_trace_id: "0af7651916cd43dd8448eb211c80319c")
   end
 
   def langfuse_metadata_provider
@@ -107,10 +126,11 @@ RSpec.describe Agents::Instrumentation::TracingCallbacks do
       tokens: RubyLLM::Tokens.new(input: 100, output: 20),
       tool_call?: true,
       tool_calls: {
-        "c1" => instance_double(RubyLLM::ToolCall, name: "faq_lookup", arguments: { query: "refund" })
+        "c1" => instance_double(RubyLLM::ToolCall, id: "c1", name: "faq_lookup", arguments: { query: "refund" })
       }
     )
-    tool_result_msg = instance_double(RubyLLM::Message, role: :tool, content: "Refund policy: 30 days")
+    tool_result_msg = instance_double(RubyLLM::Message, role: :tool, content: "Refund policy: 30 days",
+                                                        tool_call_id: "c1")
     messages_call = 0
 
     allow(chat).to receive(:messages) do
@@ -273,7 +293,7 @@ RSpec.describe Agents::Instrumentation::TracingCallbacks do
         custom_callbacks.on_agent_thinking("Triage", "Hello", context_wrapper)
 
         expect(tracer).to have_received(:start_span).with(
-          "llm.captain_v2.agent.Triage",
+          "llm.captain_v2.agent",
           with_parent: anything,
           attributes: hash_including("agent.name" => "Triage", "langfuse.observation.input" => "Hello")
         )
@@ -361,9 +381,25 @@ RSpec.describe Agents::Instrumentation::TracingCallbacks do
       callbacks.on_agent_thinking("TestAgent", "Hello", context_wrapper)
 
       expect(tracer).to have_received(:start_span).with(
-        "agents.run.agent.TestAgent",
+        "agents.run.agent",
         with_parent: context_wrapper.context[:__otel_tracing][:root_context],
-        attributes: hash_including("agent.name" => "TestAgent")
+        attributes: hash_including(
+          "agent.name" => "TestAgent",
+          "langfuse.observation.type" => "agent",
+          "langfuse.observation.metadata.agent_name" => "TestAgent"
+        )
+      )
+    end
+
+    it "omits the agent name metadata when the name is empty" do
+      allow(tracer).to receive(:start_span).and_return(agent_span)
+
+      callbacks.on_agent_thinking("", "Hello", context_wrapper)
+
+      expect(tracer).to have_received(:start_span).with(
+        "agents.run.agent",
+        with_parent: anything,
+        attributes: hash_not_including("langfuse.observation.metadata.agent_name")
       )
     end
 
@@ -373,7 +409,7 @@ RSpec.describe Agents::Instrumentation::TracingCallbacks do
       callbacks.on_agent_thinking("TestAgent", "What is your refund policy?", context_wrapper)
 
       expect(tracer).to have_received(:start_span).with(
-        "agents.run.agent.TestAgent",
+        "agents.run.agent",
         with_parent: anything,
         attributes: hash_including("langfuse.observation.input" => "What is your refund policy?")
       )
@@ -410,9 +446,9 @@ RSpec.describe Agents::Instrumentation::TracingCallbacks do
 
       expect(agent_span).to have_received(:finish)
       expect(tracer).to have_received(:start_span).with(
-        "agents.run.agent.Billing",
+        "agents.run.agent",
         with_parent: anything,
-        attributes: hash_including("agent.name" => "Billing")
+        attributes: hash_including("langfuse.observation.metadata.agent_name" => "Billing")
       )
       expect(context_wrapper.context[:__otel_tracing][:current_agent_name]).to eq("Billing")
       expect(context_wrapper.context[:__otel_tracing][:current_agent_span]).to eq(agent_span2)
@@ -689,11 +725,44 @@ RSpec.describe Agents::Instrumentation::TracingCallbacks do
       second_input = [
         { role: "system", content: "You are a helpful assistant" },
         { role: "user", content: "What is your refund policy?" },
-        { role: "assistant", content: "Tool calls: faq_lookup(#{{ query: "refund" }.to_json})" },
-        { role: "tool", content: "Refund policy: 30 days" }
+        { role: "assistant", content: nil, tool_calls: [
+          { id: "c1", type: "function", function: { name: "faq_lookup", arguments: { query: "refund" }.to_json } }
+        ] },
+        { role: "tool", content: "Refund policy: 30 days", tool_call_id: "c1", name: "faq_lookup" }
       ].to_json
 
       expect(generation_attrs.map { |attrs| attrs["langfuse.observation.input"] }).to eq([first_input, second_input])
+    end
+
+    it "keeps assistant text next to structured tool calls without recording thought signatures" do
+      calls = { "c1" => RubyLLM::ToolCall.new(id: "c1", name: "lookup", arguments: { "id" => 1 }),
+                "c2" => RubyLLM::ToolCall.new(id: "c2", name: "search", thought_signature: "opaque") }
+      request = RubyLLM::Message.new(role: :assistant, content: "Checking", tool_calls: calls)
+      allow(chat).to receive(:messages).and_return([request, assistant_message])
+      generation_attrs = capture_generation_span_attributes
+
+      callbacks.on_chat_created(chat, "TestAgent", "gpt-4o", context_wrapper)
+
+      expect(generation_attrs.first["langfuse.observation.input"]).to eq(
+        [{ role: "assistant", content: "Checking", tool_calls: [
+          { id: "c1", type: "function", function: { name: "lookup", arguments: '{"id":1}' } },
+          { id: "c2", type: "function", function: { name: "search", arguments: "{}" } }
+        ] }].to_json
+      )
+    end
+
+    it "keeps attachment summaries on tool results and omits the name of an unknown call" do
+      attachment = instance_double(RubyLLM::Attachment, mime_type: "image/png")
+      tool_result = instance_double(RubyLLM::Message, role: :tool, content: "Found", tool_call_id: "unknown",
+                                                      attachments: [attachment])
+      allow(chat).to receive(:messages).and_return([tool_result, assistant_message])
+      generation_attrs = capture_generation_span_attributes
+
+      callbacks.on_chat_created(chat, "TestAgent", "gpt-4o", context_wrapper)
+
+      expect(generation_attrs.first["langfuse.observation.input"]).to eq(
+        [{ role: "tool", content: "Found\nAttachments: image/png", tool_call_id: "unknown" }].to_json
+      )
     end
 
     it "sets token usage attributes on the LLM span" do
@@ -751,7 +820,7 @@ RSpec.describe Agents::Instrumentation::TracingCallbacks do
 
     context "with tool-call-only assistant message (no text content)" do
       let(:tool_call) do
-        instance_double(RubyLLM::ToolCall, name: "faq_lookup", arguments: { query: "refund" })
+        instance_double(RubyLLM::ToolCall, id: "call_123", name: "faq_lookup", arguments: { query: "refund" })
       end
       let(:tool_call_message) do
         instance_double(RubyLLM::Message,
@@ -767,14 +836,17 @@ RSpec.describe Agents::Instrumentation::TracingCallbacks do
         allow(chat).to receive(:after_message).and_yield(tool_call_message)
       end
 
-      it "formats tool calls as output when content is nil" do
+      it "records structured tool calls as output when content is nil" do
         allow(tracer).to receive(:start_span).and_return(llm_span)
 
         callbacks.on_chat_created(chat, "TestAgent", "gpt-4o", context_wrapper)
 
         expect(llm_span).to have_received(:set_attribute).with(
           "langfuse.observation.output",
-          "Tool calls: faq_lookup(#{tool_call.arguments.to_json})"
+          { role: "assistant", content: nil, tool_calls: [
+            { id: "call_123", type: "function",
+              function: { name: "faq_lookup", arguments: { query: "refund" }.to_json } }
+          ] }.to_json
         )
       end
     end
@@ -1057,6 +1129,27 @@ RSpec.describe Agents::Instrumentation::TracingCallbacks do
       callbacks.on_run_complete("TestAgent", run_result, context_wrapper)
 
       expect(context_wrapper.context[:__otel_tracing]).to be_nil
+    end
+
+    it "exposes the trace ID in the context after cleanup" do
+      callbacks.on_run_complete("TestAgent", run_result, context_wrapper)
+
+      expect(context_wrapper.context).to eq(__otel_trace_id: "0af7651916cd43dd8448eb211c80319c")
+    end
+
+    it "does not store the trace ID of an unsampled run" do
+      allow(root_span).to receive(:context).and_return(build_span_context(sampled: false))
+
+      callbacks.on_run_complete("TestAgent", run_result, context_wrapper)
+
+      expect(context_wrapper.context).not_to have_key(:__otel_trace_id)
+    end
+
+    it "clears the previous run's trace ID when a context is reused" do
+      callbacks.on_run_complete("TestAgent", run_result, context_wrapper)
+      callbacks.on_run_start("TestAgent", "Follow up", context_wrapper)
+
+      expect(context_wrapper.context).not_to have_key(:__otel_trace_id)
     end
 
     it "closes dangling agent span before closing root span" do

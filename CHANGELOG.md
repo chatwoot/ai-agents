@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Set `langfuse.observation.type` to `"agent"` and add `langfuse.observation.metadata.agent_name` on agent spans, so Langfuse shows them as agents and can filter by agent name.
+- Expose the trace ID as `result.context[:__otel_trace_id]` after a run, including failed runs.
+
+### Changed
+- Agent spans now have the fixed name `<trace_name>.agent` instead of `<trace_name>.agent.<agent name>`. Update saved filters or queries that match the old names to use the `agent_name` metadata key.
+- Generation spans now record tool calls as OpenAI-style `tool_calls` instead of `"Tool calls: name(args)"` text. Tool results include `tool_call_id` and the tool `name`.
+
 ## [0.15.0] - 2026-12-07
 
 ### Added
