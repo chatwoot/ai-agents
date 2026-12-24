@@ -100,7 +100,7 @@ RSpec.describe "Live instrumentation smoke test", :live_llm do
     end
 
     it "produces an agent span with agent.name" do
-      agent_span = in_memory_exporter.finished_spans.find { |s| s.name.start_with?("smoke-test.agent.") }
+      agent_span = find_span("smoke-test.agent")
       expect(agent_span).not_to be_nil
       expect(agent_span.attributes["agent.name"]).not_to be_nil
     end
@@ -161,14 +161,10 @@ RSpec.describe "Live instrumentation smoke test", :live_llm do
     end
 
     it "produces agent spans for both agents" do
-      spans = in_memory_exporter.finished_spans
-      triage_span = spans.find { |s| s.name == "handoff-test.agent.Triage" }
-      specialist_span = spans.find { |s| s.name == "handoff-test.agent.Specialist" }
+      agent_spans = in_memory_exporter.finished_spans.select { |s| s.name == "handoff-test.agent" }
 
-      expect(triage_span).not_to be_nil
-      expect(specialist_span).not_to be_nil
-      expect(triage_span.attributes["agent.name"]).to eq("Triage")
-      expect(specialist_span.attributes["agent.name"]).to eq("Specialist")
+      expect(agent_spans.map { |s| s.attributes["agent.name"] }).to eq(%w[Triage Specialist])
+      expect(agent_spans.map { |s| s.attributes["langfuse.observation.type"] }).to all(eq("agent"))
     end
 
     it "sets trace output from the final agent response" do

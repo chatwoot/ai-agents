@@ -8,7 +8,7 @@ module Agents
     #
     # Span hierarchy:
     #   root (<trace_name>)
-    #   ├── agent.<name>        ← container per agent (no gen_ai.request.model)
+    #   ├── .agent              ← AGENT container; the name is in metadata (no gen_ai.request.model)
     #   │   ├── .generation     ← GENERATION with model + tokens
     #   │   └── .tool.<name>    ← TOOL observation
     #   └── .handoff            ← point event on root
@@ -32,13 +32,16 @@ module Agents
         @trace_name = trace_name
         @llm_span_name = "#{trace_name}.generation"
         @tool_span_name = "#{trace_name}.tool.%s"
-        @agent_span_name = "#{trace_name}.agent.%s"
+        @agent_span_name = "#{trace_name}.agent"
         @handoff_event_name = "#{trace_name}.handoff"
         @span_attributes = span_attributes
         @attribute_provider = attribute_provider
       end
 
       def on_run_start(agent_name, input, context_wrapper)
+        # A context reused from an earlier run still holds that run's trace ID.
+        context_wrapper.context.delete(:__otel_trace_id)
+
         attributes = build_root_attributes(agent_name, input, context_wrapper)
         child_attributes = build_child_langfuse_attributes(attributes)
 
@@ -154,6 +157,7 @@ module Agents
         root_span = tracing[:root_span]
         return unless root_span
 
+        store_trace_id(context_wrapper, root_span)
         set_run_output_attributes(root_span, result)
         set_run_error_status(root_span, result)
 
@@ -246,7 +250,7 @@ module Agents
         span.set_attribute(ATTR_LANGFUSE_REASONING_SUMMARY, response.thinking.text)
       end
 
-      # Returns serialized text content if present, otherwise falls back to tool call formatting.
+      # Returns serialized text content if present, otherwise the tool calls as a JSON assistant message.
       # Uses .to_json for Hash/Array (structured output) to avoid Ruby's .to_s format.
       def llm_output_text(response)
         if response.respond_to?(:content) && response.content
@@ -254,7 +258,9 @@ module Agents
           return text unless text.empty?
         end
 
-        format_tool_calls(response)
+        return "" unless tool_calls?(response)
+
+        format_single_message(response).to_json
       end
 
       # Excludes the last message (current response) — returns what was sent to the LLM.
@@ -264,21 +270,49 @@ module Agents
         messages = chat.messages
         return nil if messages.nil? || messages.empty?
 
-        messages[0...-1].map { |m| format_single_message(m) }.to_json
+        history = messages[0...-1]
+        tool_names = tool_names_by_call_id(history)
+        history.map { |m| format_single_message(m, tool_names) }.to_json
       end
 
-      def format_single_message(msg)
+      def format_single_message(msg, tool_names = {})
         text = serialize_output(msg.content)
-        text = append_tool_calls(msg, text)
         text = append_attachment_summary(text, msg.attachments) if msg.respond_to?(:attachments)
-        { role: msg.role.to_s, content: text }
+        message = { role: msg.role.to_s, content: text }
+
+        if tool_calls?(msg)
+          message.merge(content: (text unless text.empty?), tool_calls: format_tool_calls(msg))
+        else
+          message.merge(tool_result_reference(msg, tool_names))
+        end
       end
 
-      def append_tool_calls(msg, text)
-        return text unless msg.role == :assistant && msg.respond_to?(:tool_calls) && msg.tool_calls&.any?
+      def tool_result_reference(msg, tool_names)
+        return {} unless msg.respond_to?(:tool_call_id) && msg.tool_call_id
 
-        calls = msg.tool_calls.values.map { |tc| "#{tc.name}(#{serialize_output(tc.arguments)})" }.join(", ")
-        text.empty? ? "Tool calls: #{calls}" : "#{text}\nTool calls: #{calls}"
+        { tool_call_id: msg.tool_call_id, name: tool_names[msg.tool_call_id] }.compact
+      end
+
+      # RubyLLM tool results carry only the call ID, so the name comes from the matching assistant call.
+      def tool_names_by_call_id(messages)
+        messages.select { |msg| tool_calls?(msg) }
+                .flat_map { |msg| msg.tool_calls.values }
+                .to_h { |tool_call| [tool_call.id, tool_call.name] }
+      end
+
+      def tool_calls?(msg)
+        msg.respond_to?(:tool_calls) && msg.tool_calls&.any?
+      end
+
+      # OpenAI-style tool calls, which Langfuse renders natively. Arguments are a JSON string, as in the OpenAI API.
+      def format_tool_calls(msg)
+        msg.tool_calls.values.map do |tool_call|
+          {
+            id: tool_call.id,
+            type: "function",
+            function: { name: tool_call.name, arguments: serialize_output(tool_call.arguments) }
+          }
+        end
       end
 
       def serialize_output(value)
@@ -296,20 +330,10 @@ module Agents
         part.merge(key => "[image]")
       end
 
-      def format_tool_calls(response)
-        return "" unless response.respond_to?(:tool_calls) && response.tool_calls&.any?
-
-        calls = response.tool_calls.values.map do |tc|
-          "#{tc.name}(#{serialize_output(tc.arguments)})"
-        end
-        "Tool calls: #{calls.join(", ")}"
-      end
-
       def start_agent_span(tracing, agent_name)
         finish_agent_span(tracing) # close previous agent span if missed
 
-        span_name = format(@agent_span_name, agent_name)
-        agent_span = @tracer.start_span(span_name,
+        agent_span = @tracer.start_span(@agent_span_name,
                                         with_parent: tracing[:root_context],
                                         attributes: agent_span_attributes(tracing, agent_name))
         agent_context = OpenTelemetry::Trace.context_with_span(agent_span)
@@ -321,7 +345,9 @@ module Agents
       end
 
       def agent_span_attributes(tracing, agent_name)
-        attrs = tracing[:child_langfuse_attributes].merge("agent.name" => agent_name)
+        attrs = tracing[:child_langfuse_attributes].merge(ATTR_LANGFUSE_OBS_TYPE => "agent",
+                                                          "agent.name" => agent_name)
+        attrs[ATTR_LANGFUSE_AGENT_NAME] = agent_name unless agent_name.to_s.empty?
         input = tracing[:pending_llm_input]
         attrs[ATTR_LANGFUSE_OBS_INPUT] = input if input && !input.empty?
         attrs
@@ -443,6 +469,13 @@ module Agents
 
       def tracing_state(context_wrapper)
         context_wrapper&.context&.dig(:__otel_tracing)
+      end
+
+      # Lets callers find the trace after the run, including failed runs.
+      # A tracer without an SDK returns an invalid, all-zero ID, which is not stored.
+      def store_trace_id(context_wrapper, root_span)
+        span_context = root_span.context
+        context_wrapper.context[:__otel_trace_id] = span_context.hex_trace_id if span_context.valid?
       end
 
       def cleanup_tracing_state(context_wrapper)

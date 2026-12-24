@@ -35,6 +35,7 @@ module Agents
       ATTR_LANGFUSE_OBS_INPUT  = "langfuse.observation.input"
       ATTR_LANGFUSE_OBS_OUTPUT = "langfuse.observation.output"
       ATTR_LANGFUSE_OBS_METADATA_PREFIX = "langfuse.observation.metadata."
+      ATTR_LANGFUSE_AGENT_NAME = "langfuse.observation.metadata.agent_name"
       ATTR_LANGFUSE_REASONING_SUMMARY = "langfuse.observation.metadata.reasoning_summary"
     end
   end
